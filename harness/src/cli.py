@@ -95,9 +95,7 @@ def main():
         if a.retriever == 'hybrid':
             try:
                 import retrieve
-                if retrieve.hybrid_available(search):
-                    search = retrieve.Hybrid(search)
-                    retriever_name = 'hybrid'
+                search, retriever_name = retrieve.build_retriever(search, use_rerank=True)
             except Exception:
                 pass
     os.makedirs(os.path.dirname(cfg['db_path']), exist_ok=True)

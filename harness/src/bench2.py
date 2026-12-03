@@ -149,7 +149,8 @@ def build_retrievers(conds):
     out = {'bm25': s}
     if bases & {'hybrid', 'rerank'}:
         out['hybrid'] = retrieve.Hybrid(s)
-        out['rerank'] = retrieve.Rerank(out['hybrid'])
+        out['rerank'] = (retrieve.CrossRerank(out['hybrid']) if retrieve.rerank_available()
+                         else retrieve.Rerank(out['hybrid']))
     return out
 
 
@@ -187,7 +188,7 @@ def retrieval_only(sets, out_dir):
     import retrieve
     s = Search(os.path.join(ROOT, 'harness/data/wiki_ko_20261001'))
     hy = retrieve.Hybrid(s)
-    rr = retrieve.Rerank(hy)
+    rr = retrieve.CrossRerank(hy) if retrieve.rerank_available() else retrieve.Rerank(hy)
     T = hy.ps.titles
     res = {}
     for name, rows in sets.items():

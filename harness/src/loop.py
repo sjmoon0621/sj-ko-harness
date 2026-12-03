@@ -9,7 +9,7 @@ import time
 
 import _paths                                    # noqa: F401
 from gen import GenerationCancelled
-from tools import calc, clock, compress_passage, route, wants_search
+from tools import calc, clock, compress_passage, resolve_followup_query, route, wants_search
 
 
 TOOLS = ('calc', 'clock', 'search', 'memo', 'schedule')
@@ -197,15 +197,16 @@ class Session:
             return hits
         return [(title, compress_passage(q, text, keep), score) for title, text, score in hits]
 
-    def _assist_search(self, msg, execution, cancel_event):
-        """모델이 도구를 안 불렀을 때 검색 결과 또는 None. 질문 단서 + 검색 관련성 문턱."""
+    def _assist_search(self, msg, execution, cancel_event, records=None):
+        """모델이 도구를 안 불렀을 때 (검색어, 검색 결과) 또는 None. 질문 단서 + 검색 관련성 문턱."""
         if not execution.get('search_assist', self.search_assist) or self.search is None or not execution['tools'].get('search'):
             return None
         if route(msg) is not None or not wants_search(msg):
             return None
         self._check_cancel(cancel_event)
-        hits = self.search(msg, execution['rag_k'])
-        return self._compress_hits(msg, hits, execution) if self._hits_relevant(hits, execution['rag_min']) else None
+        q = resolve_followup_query(msg, records)
+        hits = self.search(q, execution['rag_k'])
+        return (q, self._compress_hits(q, hits, execution)) if self._hits_relevant(hits, execution['rag_min']) else None
 
     @staticmethod
     def _prompt_turns(records, msg):
@@ -226,7 +227,8 @@ class Session:
         t0 = time.time()
         self._check_cancel(cancel_event)
         execution, gen, n = self._settings(execution)
-        tool, arg, result, decision = self._select_tool(msg, execution, cancel_event)
+        tool, arg, result, decision = self._select_tool(
+            msg, execution, cancel_event, records=self._records_for(conversation_id))
         # Legacy 모델은 인자 생성용 tool-token 구간이 없다. 분류기 label만으로 인자 없는
         # calc/memo/schedule을 고른 경우 None을 결과처럼 주입하지 않고 일반 답변으로 되돌린다.
         if tool in ('calc', 'memo', 'schedule') and not arg:
@@ -310,7 +312,7 @@ class Session:
         self._commit(conversation_id, msg, text, record_tool)
 
     def _forced_turn(self, records, msg, execution, gen, cancel_event, system_text=''):
-        tool, arg, result, decision = self._select_tool(msg, execution, cancel_event)
+        tool, arg, result, decision = self._select_tool(msg, execution, cancel_event, records=records)
         if tool is None:
             records, ids = self._fit_plain_protocol(records, msg, gen['n'], system_text)
             return records, ids, None, None, None, decision, [], gen['n']
@@ -370,9 +372,10 @@ class Session:
                                       stop_state=stop_state, cancel_event=cancel_event,
                                       **self._greedy_args()))
         if not first or first[0] != self.lm.special['tool']:
-            hits = self._assist_search(msg, execution, cancel_event)
-            if hits:
-                return self._answer_with_tool(records, msg, 'search', msg, hits, self._encode_call('search', msg), gen,
+            assisted = self._assist_search(msg, execution, cancel_event, records=records)
+            if assisted:
+                q_arg, hits = assisted
+                return self._answer_with_tool(records, msg, 'search', q_arg, hits, self._encode_call('search', q_arg), gen,
                                               {'backend': 'search-assist', 'label': 'search'}, system_text)
             remaining = (gen['n'] - len(first)) if (first and stop_state.get('exhausted') and gen['n'] > len(first)) else 0
             return records, base, None, None, None, None, first, remaining
@@ -417,7 +420,12 @@ class Session:
             if not arg:
                 raise ToolProtocolError('search 도구 인자가 비었다')
             self._check_cancel(cancel_event)
-            result = self._compress_hits(arg, self.search(arg, execution['rag_k']), execution)
+            q_arg = resolve_followup_query(arg, records)
+            result = self._compress_hits(q_arg, self.search(q_arg, execution['rag_k']), execution)
+            if q_arg != arg:
+                arg = q_arg
+                call = self._encode_call('search', arg)
+                return self._answer_with_tool(records, msg, name, arg, result, call, gen, None, system_text)
         call = [self.lm.special['tool']] + rest + [self.lm.special['end']]
         return self._answer_with_tool(records, msg, name, arg, result, call, gen, None, system_text)
 
@@ -556,7 +564,7 @@ class Session:
             return 'search', msg
         return None, None
 
-    def _select_tool(self, msg, execution, cancel_event=None):
+    def _select_tool(self, msg, execution, cancel_event=None, records=None):
         decision, name, arg, fallback = None, None, None, self.router is None
         meta, search_cache = None, {}
 
@@ -611,7 +619,7 @@ class Session:
         if name == 'search':
             if self.search is None:
                 return None, None, None, meta
-            q_arg = arg or msg
+            q_arg = resolve_followup_query(arg or msg, records)
             hits = search_once(q_arg, execution['rag_k'])
             if not self._hits_relevant(hits, execution['rag_min']):
                 return None, None, None, meta

@@ -132,16 +132,17 @@ def _get_search(index_dir, retriever_mode=None):
             S['hybrid_available'] = False
     if mode == 'hybrid' and S.get('hybrid_available'):
         hy = S.get('hybrid_search')
+        active = S.get('hybrid_label') or 'hybrid'
         if hy is None:
             try:
                 import retrieve
-                hy = retrieve.Hybrid(bm25)
-                S['hybrid_search'] = hy
+                hy, active = retrieve.build_retriever(bm25, use_rerank=True)
+                S['hybrid_search'], S['hybrid_label'] = hy, active
             except Exception:
                 S['hybrid_available'] = False
                 hy = None
         if hy is not None:
-            S['search'], S['retriever_active'] = hy, 'hybrid'
+            S['search'], S['retriever_active'] = hy, active
             return hy, None
     S['search'], S['retriever_active'] = bm25, 'bm25'
     return bm25, None

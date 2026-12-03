@@ -279,6 +279,98 @@ class Search:
         return out
 
 
+# ── 멀티턴 후속 질문 검색어 보완 ─────────────────────────────────────
+_FOLLOWUP_PRONOUN = re.compile(
+    r'(?:^|\s)(?:'
+    r'그\s*(?:사람|인물|분|녀|것|곳|나라|도시|지역|영화|드라마|책|곡|노래|회사|기업|단체|사건|전쟁|시대|이론|작품|배우|가수|감독|선수|대통령|왕|장군|학자|작가|모델|제품)'
+    r'|이\s*(?:사람|인물|분|것|곳|나라|도시|영화|책|사건|이론|작품)'
+    r'|그녀의?|그의|그것|그게|그건|그걸|거기|그곳|그때|당시'
+    r')(?:은|는|이|가|을|를|의|에서|에|도|만|으로|로)?(?=\s|\?|$)'
+)
+_FOLLOWUP_LEAD = re.compile(r'^(?:그럼|그러면|그런데|근데|그리고|그\s*외에|또|추가로|혹시|아\s*그럼)\s+')
+_FOLLOWUP_ATTR = {
+    '나이', '몇살', '살', '출생', '출생지', '고향', '생일', '생년', '사망', '사망일', '죽', '태어났', '태어난',
+    '키', '신장', '체중', '몸무게', '혈액형', '국적', '직업', '소속', '학력', '출신', '학교', '대학',
+    '가족', '부모', '아버지', '어머니', '배우자', '아내', '남편', '자녀', '아들', '딸', '결혼', '이혼',
+    '업적', '대표작', '작품', '저서', '수상', '경력', '임기', '재임', '정당', '별명', '본명',
+    '인구', '수도', '면적', '위치', '기후', '언어', '화폐', '통화', '시차', '역사', '유래', '기원',
+    '원인', '이유', '배경', '과정', '결과', '영향', '의의', '특징', '성격', '종류', '분류', '구조', '원리',
+    '시기', '연도', '년도', '날짜', '기간', '장소', '크기', '무게', '길이', '높이', '속도', '온도', '가격',
+    '성분', '효능', '효과', '부작용', '증상', '치료', '예방', '방법', '용도', '사용법', '뜻', '의미', '정의',
+    '개봉', '발매', '출시', '창립', '설립', '설립자', '창업자', '감독', '주연', '작가', '저자', '작곡가',
+    '어디', '언제', '누구', '무엇', '얼마', '얼마나', '몇', '왜', '어떻게', '무슨', '어느',
+}
+_FOLLOWUP_PRED = re.compile(
+    r'^(?:태어|출생|사망|죽|결혼|이혼|개봉|발매|출시|설립|창립|시작|끝|일어|발생|위치|만들|발명|발견|제안|주장|저술|집필|당선|취임|퇴임|우승|수상|있|없|하|되|됐|돼|했|였|었|이|가|의|에|도|만)'
+)
+_TOPIC_PARTICLE = re.compile(r'([가-힣a-zA-Z0-9·.\-]{2,}(?:\s+[가-힣a-zA-Z0-9·.\-]{1,})?)(?:은|는|이|가|이란|란)\s+')
+_PAREN_TAIL = re.compile(r'\s*\([^)]*\)\s*$')
+
+
+def _extract_topic(records):
+    """최근 대화 이력(최대 3턴)에서 검색 대상 주제어를 뽑는다. 직전 search 결과 제목 우선."""
+    if not records:
+        return ''
+    for rec in reversed(records[-3:]):
+        tool = rec.get('tool') if isinstance(rec, dict) else None
+        if isinstance(tool, dict) and tool.get('name') == 'search':
+            res = tool.get('result') or []
+            if res:
+                first = res[0]
+                title = first.get('title', '') if isinstance(first, dict) else (first[0] if len(first) else '')
+                title = _PAREN_TAIL.sub('', str(title or '')).strip()
+                if len(title) >= 2:
+                    return title
+    last_u = records[-1].get('user', '') if isinstance(records[-1], dict) else ''
+    m = _TOPIC_PARTICLE.match(last_u.strip())
+    if m:
+        cand = m.group(1).strip()
+        if len(cand) >= 2 and cand not in _FOLLOWUP_ATTR and not _FOLLOWUP_PRONOUN.match(cand):
+            return cand
+    return ''
+
+
+def _is_attr_only(text):
+    """문장에 새로운 고유명사/주어 없이 속성어·의문사·서술어만 있는지 판정한다."""
+    body = _FOLLOWUP_LEAD.sub('', text.strip())
+    words = re.findall(r'[가-힣]{2,}|[a-zA-Z]{2,}', body)
+    if not words or len(words) > 5:
+        return False
+    for w in words:
+        base = re.sub(r'(?:에서는|에서|까지|부터|으로|은|는|이|가|을|를|의|와|과|에|로|도|만|이야|야|예요|에요|인가요|인가|입니까|니|냐|지|죠)$', '', w)
+        if not base or len(base) < 2:
+            continue
+        if base in _FOLLOWUP_ATTR or w in _FOLLOWUP_ATTR or _FOLLOWUP_PRED.match(base):
+            continue
+        return False
+    return True
+
+
+def resolve_followup_query(msg, records):
+    """멀티턴 대명사·주어 생략 후속 질문에 직전 주제어를 붙여 독립 검색어로 만든다."""
+    text = (msg or '').strip()
+    if not text or not records or route(text) is not None or not wants_search(text):
+        return text
+    topic = _extract_topic(records)
+    if not topic:
+        return text
+    t_norm = re.sub(r'\s+', '', topic).lower()
+    m_norm = re.sub(r'\s+', '', text).lower()
+    if t_norm in m_norm:
+        return text
+    # 1) 명시적 지시어/대명사 ('그 사람은', '그의', '거기' 등) 치환
+    if _FOLLOWUP_PRONOUN.search(text):
+        cleaned = _FOLLOWUP_PRONOUN.sub(' ', text)
+        cleaned = _FOLLOWUP_LEAD.sub('', cleaned).strip()
+        cleaned = re.sub(r'\s+', ' ', cleaned)
+        return '{} {}'.format(topic, cleaned).strip()
+    # 2) 주어 생략된 짧은 속성/후속 질문 ('그럼 언제 태어났어?', '출생지가 어디야?', '인구는 얼마야?')
+    if len(text) <= 32 and _is_attr_only(text):
+        cleaned = _FOLLOWUP_LEAD.sub('', text).strip()
+        return '{} {}'.format(topic, cleaned).strip()
+    return text
+
+
 # ── 라우터 (도구 SFT 전: 하네스가 고른다) ───────────────────────────
 # search는 BM25 점수만으로 못 가른다 — 잡담 10개 16~29 vs 사실 질문 10개 28~56으로 27~29가 겹친다
 # ("고마워"의 2-gram '고마'가 제목과 정확히 맞아 29). 질문 단서를 같이 요구하면 사실 10/10 · 잡담 오탐 1/10.

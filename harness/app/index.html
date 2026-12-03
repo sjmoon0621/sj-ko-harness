@@ -381,7 +381,7 @@ function setContext(text){$('#context').textContent=text;$('#ctxPrompt').textCon
 const panelOverlay=()=>globalThis.matchMedia?.('(max-width:1100px)').matches===true;
 function togglePanel(force){const open=$('#ctxPanel').classList.toggle('open',force);$('#panelButton').classList.toggle('on',open);$('#panelButton').setAttribute('aria-expanded',String(open));}
 function paintSettings(){$('#ctxModel').textContent=STATE.model||'모델 준비 안 됨';$('#ctxCkpt').textContent=STATE.ckpt||'';const tools=Object.keys(TOOL_NAMES).filter(name=>STATE.tools?.[name]).map(name=>TOOL_NAMES[name]).join(' · ')||'없음';
- const retLabel=STATE.retriever_active==='hybrid'?'혼합 (BM25+임베딩)':STATE.retriever_active==='bm25'?'키워드 (BM25)':'';
+ const retLabel=STATE.retriever_active==='hybrid+rerank'?'혼합+리랭커 (400M+75M)':STATE.retriever_active==='hybrid'?'혼합 (BM25+임베딩)':STATE.retriever_active==='bm25'?'키워드 (BM25)':'';
  const compLabel=STATE.rag_compress===0?'전체 문단':(STATE.rag_compress?STATE.rag_compress+'문장':'');
  const assistLabel=STATE.search_assist===undefined?'':(STATE.search_assist?'켜짐':'꺼짐');
  const sysLabel=STATE.system_prompt?(STATE.system_prompt.slice(0,22)+(STATE.system_prompt.length>22?'…':'')):'';
